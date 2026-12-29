@@ -1,6 +1,6 @@
 /* Sax Trainer — service worker (cache-first, versionné).
    Pour publier une mise à jour : modifier les fichiers puis incrémenter VERSION. */
-const VERSION = 'v6';
+const VERSION = 'v7';
 const CACHE = 'saxtrainer-' + VERSION;
 const ASSETS = [
   './',
