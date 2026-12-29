@@ -159,6 +159,7 @@ body.typing .view{bottom:0}
 .draw .ic{width:46px;height:46px;stroke-width:2.1}
 .draw span{max-width:150px}
 .idle-foot{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+.draw-mode{width:240px}
 .hint{font-size:15px;line-height:21px;color:var(--tx2);max-width:280px;text-align:center}
 .empty-play{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:36px;padding:0 32px;text-align:center}
 .empty-play .emblem{width:112px;height:112px;border-radius:56px;box-shadow:0 0 0 16px var(--ring2)}
@@ -429,6 +430,10 @@ const CONFIG = {
 };
 const STORAGE_KEY = 'saxtrainer.v1';
 const THEMES = { auto: 'Auto', light: 'Clair', dark: 'Sombre' };
+const DRAW_MODES = {
+  weighted: { label: 'Pondéré', hint: 'Les titres jamais joués et les moins bien notés sortent bien plus souvent.' },
+  equal: { label: 'Égal', hint: 'Tous les titres ont la même chance de sortir, quelle que soit leur note.' },
+};
 const THEME_COLORS = { light: '#F3EADA', dark: '#1E1513' };
 const SCHEMA_VERSION = 1;
 const DAY_MS = 86400000;
@@ -469,6 +474,12 @@ function computeWeights(titles, sessions, lastDrawnId, now) {
   });
 }
 
+/** Tirage égal : même poids pour chaque titre (le titre tiré précédemment reste exclu sauf si un seul titre). */
+function equalWeights(titles, lastDrawnId) {
+  const excluded = titles.length > 1 ? lastDrawnId : null;
+  return titles.map((title) => ({ titleId: title.id, weight: title.id === excluded ? 0 : 1 }));
+}
+
 /** Tire un id proportionnellement aux poids. rnd() ∈ [0,1). */
 function pickWeighted(weights, rnd = Math.random) {
   const pool = weights.filter((w) => w.weight > 0);
@@ -483,7 +494,7 @@ function pickWeighted(weights, rnd = Math.random) {
    Données (localStorage)
    ========================================================= */
 function emptyDb() {
-  return { schemaVersion: SCHEMA_VERSION, titles: [], sessions: [], comments: [], wishes: [], meta:{ lastDrawnTitleId: null, lastExportAt: null, theme: 'auto' } };
+  return { schemaVersion: SCHEMA_VERSION, titles: [], sessions: [], comments: [], wishes: [], meta:{ lastDrawnTitleId: null, lastExportAt: null, theme: 'auto', drawMode: 'weighted' } };
 }
 const uuid = () => (crypto && crypto.randomUUID) ? crypto.randomUUID()
   : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
@@ -527,6 +538,7 @@ function normalizeDb(d) {
     lastDrawnTitleId: ids.has(m.lastDrawnTitleId) ? m.lastDrawnTitleId : null,
     lastExportAt: validIso(m.lastExportAt) ? m.lastExportAt : null,
     theme: THEMES[m.theme] ? m.theme : 'auto',
+    drawMode: m.drawMode === 'equal' ? 'equal' : 'weighted',
   });
   return out;
 }
@@ -894,7 +906,8 @@ function renderPlay() {
       <div class="idle-center">
         <button class="draw" data-action="draw">${ic('shuffle')}<span>Tirer un morceau</span></button>
         <div class="idle-foot">
-          <p class="hint">Les titres jamais joués et les moins bien notés sortent bien plus souvent.</p>
+          <div class="seg draw-mode" role="group" aria-label="Mode de tirage">${Object.entries(DRAW_MODES).map(([k, m]) => `<button data-action="set-draw-mode" data-mode="${k}" aria-pressed="${db.meta.drawMode === k}">${m.label}</button>`).join('')}</div>
+          <p class="hint" id="drawHint" aria-live="polite">${DRAW_MODES[db.meta.drawMode].hint}</p>
           ${todo ? `<button class="btn2" data-action="goto-todo">${ic('comment')}<span>${plural(todo, 'commentaire', 'commentaires')} à faire</span></button>` : ''}
         </div>
       </div>`;
@@ -946,7 +959,9 @@ function startPlaying(id) {
 let drawTimers = [];
 function startDraw() {
   if (ui.play.state === 'drawing' || !db.titles.length) return;
-  const weights = computeWeights(db.titles, db.sessions, db.meta.lastDrawnTitleId, new Date());
+  const weights = db.meta.drawMode === 'equal'
+    ? equalWeights(db.titles, db.meta.lastDrawnTitleId)
+    : computeWeights(db.titles, db.sessions, db.meta.lastDrawnTitleId, new Date());
   const id = pickWeighted(weights);
   if (!id) return;
   db.meta.lastDrawnTitleId = id;
@@ -1741,6 +1756,12 @@ const actions = {
   'wish-delete': (el) => deleteWish(el.dataset.id),
   'wish-to-title': (el) => wishToTitle(el.dataset.id),
   'hist-toggle': () => { ui.lib.histAll = !ui.lib.histAll; renderFiche(); },
+  'set-draw-mode': (el) => {
+    if (!DRAW_MODES[el.dataset.mode]) return;
+    db.meta.drawMode = el.dataset.mode; save();
+    $$('[data-action="set-draw-mode"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === db.meta.drawMode)));
+    $('#drawHint').textContent = DRAW_MODES[db.meta.drawMode].hint;
+  },
   'play-title': (el) => { const id = el.dataset.id; db.meta.lastDrawnTitleId = id; save(); showTab('play'); startPlaying(id); },
   'lib-data': () => { const s = $('#reglages'); if (s) s.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   'set-theme': (el) => {
@@ -1828,7 +1849,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
 // Accès console pour tester ou régler l'algorithme
-window.SaxTrainer = { CONFIG, computeWeights, pickWeighted, ScoreStore, get db() { return db; } };
+window.SaxTrainer = { CONFIG, computeWeights, equalWeights, pickWeighted, ScoreStore, get db() { return db; } };
 </script>
 </body>
 </html>
